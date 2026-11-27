@@ -1,0 +1,145 @@
+name: Windows test build
+
+on:
+  push:
+    branches:
+      - win-test-build
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt 6.8.3 MSVC
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          arch: win64_msvc2022_64
+          modules: "qtcharts qtwebengine qtserialport qtwebsockets qtwebchannel qtpositioning"
+
+      - name: Fetch SQLite 3rdparty sources and jom
+        shell: pwsh
+        run: |
+          $qtPrefix = (& qmake -query QT_INSTALL_PREFIX).Trim()
+          $sqliteDir = Join-Path $qtPrefix "..\Src\qtbase\src\3rdparty\sqlite"
+          New-Item -ItemType Directory -Force $sqliteDir | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/qt/qtbase/v6.8.3/src/3rdparty/sqlite/sqlite3.c" -OutFile (Join-Path $sqliteDir "sqlite3.c")
+          Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/qt/qtbase/v6.8.3/src/3rdparty/sqlite/sqlite3.h" -OutFile (Join-Path $sqliteDir "sqlite3.h")
+
+          New-Item -ItemType Directory -Force "C:\deps\jom" | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://download.qt.io/official_releases/jom/jom_1_1_4.zip" -OutFile "C:\deps\jom.zip"
+          Expand-Archive -Path "C:\deps\jom.zip" -DestinationPath "C:\deps\jom" -Force
+          "C:\deps\jom" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Hamlib 4.7.2
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "C:\deps" | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Hamlib/Hamlib/releases/download/4.7.2/hamlib-w64-4.7.2.zip" -OutFile "C:\deps\hamlib.zip"
+          Expand-Archive -Path "C:\deps\hamlib.zip" -DestinationPath "C:\deps" -Force
+          $msvcDir = "C:\deps\hamlib-w64-4.7.2\lib\msvc"
+          Push-Location $msvcDir
+          & lib /machine:X64 /def:libhamlib-4.def /out:libhamlib-4.lib
+          if ($LASTEXITCODE -ne 0) { throw "Failed to generate libhamlib-4.lib" }
+          Pop-Location
+
+      - name: Install vcpkg dependencies (pthreads, zlib, openssl)
+        shell: pwsh
+        run: |
+          $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT "vcpkg.exe"
+          & $vcpkg install pthreads:x64-windows zlib:x64-windows openssl:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
+
+      - name: Build QtKeychain (Qt6)
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch 0.15.0 https://github.com/frankosterfeld/qtkeychain.git C:\deps\qtkeychain-src
+          cmake -S C:\deps\qtkeychain-src -B C:\deps\qtkeychain-build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DBUILD_WITH_QT6=ON `
+            -DBUILD_TRANSLATIONS=OFF `
+            -DBUILD_TEST_APPLICATION=OFF `
+            -DCMAKE_INSTALL_PREFIX=C:/deps/qtkeychain
+          if ($LASTEXITCODE -ne 0) { throw "qtkeychain configure failed" }
+          cmake --build C:\deps\qtkeychain-build --parallel
+          if ($LASTEXITCODE -ne 0) { throw "qtkeychain build failed" }
+          cmake --install C:\deps\qtkeychain-build
+          if ($LASTEXITCODE -ne 0) { throw "qtkeychain install failed" }
+          Get-ChildItem -Recurse C:\deps\qtkeychain | Select-Object FullName
+
+      - name: Build QLog Release
+        shell: pwsh
+        run: |
+          $vcpkgInst = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows"
+          New-Item -ItemType Directory -Force build\win | Out-Null
+          Push-Location build\win
+          & qmake ..\..\QLog.pro -spec win32-msvc `
+            "CONFIG+=release" `
+            "DEFINES+=QLOG_NO_OMNIRIG" `
+            "HAMLIBINCLUDEPATH=C:/deps/hamlib-w64-4.7.2/include" `
+            "HAMLIBLIBPATH=C:/deps/hamlib-w64-4.7.2/lib/msvc" `
+            "HAMLIBVERSION_MAJOR=4" `
+            "HAMLIBVERSION_MINOR=7" `
+            "HAMLIBVERSION_PATCH=2" `
+            "QTKEYCHAININCLUDEPATH=C:/deps/qtkeychain/include" `
+            "QTKEYCHAINLIBPATH=C:/deps/qtkeychain/lib" `
+            "PTHREADINCLUDEPATH=$($vcpkgInst -replace '\\','/')/include" `
+            "PTHREADLIBPATH=$($vcpkgInst -replace '\\','/')/lib" `
+            "ZLIBINCLUDEPATH=$($vcpkgInst -replace '\\','/')/include" `
+            "ZLIBLIBPATH=$($vcpkgInst -replace '\\','/')/lib" `
+            "OPENSSLINCLUDEPATH=$($vcpkgInst -replace '\\','/')/include" `
+            "OPENSSLLIBPATH=$($vcpkgInst -replace '\\','/')/lib"
+          if ($LASTEXITCODE -ne 0) { throw "qmake failed" }
+          & jom -f Makefile.Release
+          if ($LASTEXITCODE -ne 0) { throw "jom build failed" }
+          Pop-Location
+
+      - name: Package portable Windows folder
+        shell: pwsh
+        run: |
+          $short = "${{ github.sha }}".Substring(0, 7)
+          $folderName = "QLog-0.54.2-currentcontact-$short-win64"
+          $parent = Join-Path (Get-Location) "package"
+          $dest = Join-Path $parent $folderName
+          New-Item -ItemType Directory -Force $dest | Out-Null
+
+          $vcpkgBin = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows\bin"
+          Copy-Item "build\win\release\qlog.exe" $dest
+          Copy-Item "C:\deps\hamlib-w64-4.7.2\bin\*.dll" $dest
+          Copy-Item "C:\deps\hamlib-w64-4.7.2\bin\rigctld.exe" $dest
+          Copy-Item "C:\deps\qtkeychain\bin\*.dll" $dest
+          Copy-Item (Join-Path $vcpkgBin "*.dll") $dest
+
+          Push-Location $dest
+          & windeployqt --release --compiler-runtime --skip-plugin-types qmltooling,position,qml,qsqlpsql,qsqlodbc,qsqlmimer "qlog.exe"
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          Pop-Location
+
+          $readme = @(
+            "QLog 0.54.2 currentcontact test build ($short)"
+            ""
+            "Extract this folder and run qlog.exe."
+            "Configure: Settings -> Network -> Current Contact = 127.0.0.1:<port>"
+            "Set the same port in Meridian Settings -> Sources -> QLog."
+            ""
+            "Note: Built on GitHub Actions without OmniRig v1/v2 COM headers (Hamlib/TCI/FLRig unaffected)."
+            "This test build uses your normal QLog profile/database."
+          ) -join "`n"
+          [System.IO.File]::WriteAllText((Join-Path $dest "TEST-BUILD.txt"), $readme + "`n")
+
+          "artifact=$folderName" >> $env:GITHUB_OUTPUT
+          "upload=package" >> $env:GITHUB_OUTPUT
+        id: package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.artifact }}
+          path: ${{ steps.package.outputs.upload }}
+          if-no-files-found: error

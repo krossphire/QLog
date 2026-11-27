@@ -754,16 +754,21 @@ win32: {
 
    SOURCES += \
         notification/windows/DesktopNotificationWindows.cpp \
-        rig/drivers/OmnirigRigDrv.cpp \
-        rig/drivers/Omnirigv2RigDrv.cpp \
         $$[QT_INSTALL_PREFIX]/../Src/qtbase/src/3rdparty/sqlite/sqlite3.c
 
-
    HEADERS += \
-        rig/drivers/OmnirigRigDrv.h \
-        rig/drivers/Omnirigv2RigDrv.h \
-        rig/drivers/OmniRigEventSink.h \
         $$[QT_INSTALL_PREFIX]/../Src/qtbase/src/3rdparty/sqlite/sqlite3.h
+
+   !contains(DEFINES, QLOG_NO_OMNIRIG) {
+        SOURCES += \
+             rig/drivers/OmnirigRigDrv.cpp \
+             rig/drivers/Omnirigv2RigDrv.cpp
+
+        HEADERS += \
+             rig/drivers/OmnirigRigDrv.h \
+             rig/drivers/Omnirigv2RigDrv.h \
+             rig/drivers/OmniRigEventSink.h
+   }
 
    TARGET = qlog
    QMAKE_TARGET_COMPANY = OK1MLG

@@ -9,7 +9,7 @@
 #include <limits>
 
 #include "rig/drivers/HamlibRigDrv.h"
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) && !defined(QLOG_NO_OMNIRIG)
 #include "rig/drivers/OmnirigRigDrv.h"
 #include "rig/drivers/Omnirigv2RigDrv.h"
 #endif
@@ -39,7 +39,7 @@ Rig::Rig(QObject *parent)
                                           &HamlibRigDrv::getModelList,
                                           &HamlibRigDrv::getCaps,
                                           &HamlibRigDrv::getPTTTypeList);
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) && !defined(QLOG_NO_OMNIRIG)
     drvMapping[OMNIRIG_DRIVER] = DrvParams(OMNIRIG_DRIVER,
                                            "Omnirig v1",
                                            &OmnirigRigDrv::getModelList,
@@ -841,7 +841,7 @@ GenericRigDrv *Rig::getDriver(const RigProfile &profile, qint32 controlledRigMod
     case Rig::HAMLIB_DRIVER:
         return new HamlibRigDrv(profile, controlledRigModel, this);
         break;
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) && !defined(QLOG_NO_OMNIRIG)
     case Rig::OMNIRIG_DRIVER:
         return new OmnirigRigDrv(profile, this);
         break;
