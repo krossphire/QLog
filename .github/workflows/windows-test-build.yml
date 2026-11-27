@@ -62,15 +62,18 @@ jobs:
           $osslLib = ""
           $osslBin = ""
           foreach ($cand in @(
-            @{ inc = "C:\Program Files\OpenSSL\include"; lib = "C:\Program Files\OpenSSL\lib\VC\x64\MD"; bin = "C:\Program Files\OpenSSL\bin" },
-            @{ inc = "C:\Program Files\OpenSSL\include"; lib = "C:\Program Files\OpenSSL\lib"; bin = "C:\Program Files\OpenSSL\bin" },
-            @{ inc = "C:\Program Files\OpenSSL-Win64\include"; lib = "C:\Program Files\OpenSSL-Win64\lib\VC\x64\MD"; bin = "C:\Program Files\OpenSSL-Win64\bin" },
-            @{ inc = "C:\Program Files\OpenSSL-Win64\include"; lib = "C:\Program Files\OpenSSL-Win64\lib"; bin = "C:\Program Files\OpenSSL-Win64\bin" }
+            @{ root = "C:\Program Files\OpenSSL"; libRel = "lib\VC\x64\MD" },
+            @{ root = "C:\Program Files\OpenSSL"; libRel = "lib" },
+            @{ root = "C:\Program Files\OpenSSL-Win64"; libRel = "lib\VC\x64\MD" },
+            @{ root = "C:\Program Files\OpenSSL-Win64"; libRel = "lib" }
           )) {
-            if ((Test-Path (Join-Path $cand.inc "openssl\rand.h")) -and (Test-Path (Join-Path $cand.lib "libssl.lib")) -and (Test-Path (Join-Path $cand.lib "libcrypto.lib"))) {
-              $osslInc = $cand.inc
-              $osslLib = $cand.lib
-              $osslBin = $cand.bin
+            $candInc = Join-Path $cand.root "include"
+            $candLib = Join-Path $cand.root $cand.libRel
+            if ((Test-Path (Join-Path $candInc "openssl\rand.h")) -and (Test-Path (Join-Path $candLib "libssl.lib")) -and (Test-Path (Join-Path $candLib "libcrypto.lib"))) {
+              New-Item -ItemType Junction -Path "C:\deps\openssl" -Target $cand.root | Out-Null
+              $osslInc = "C:\deps\openssl\include"
+              $osslLib = Join-Path "C:\deps\openssl" $cand.libRel
+              $osslBin = "C:\deps\openssl\bin"
               break
             }
           }
