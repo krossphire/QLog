@@ -95,7 +95,7 @@ jobs:
           Get-ChildItem $vcpkgLib -Filter "*.lib" | Select-Object -ExpandProperty Name
 
           if (-not (Test-Path (Join-Path $vcpkgLib "zlib.lib"))) {
-            $zCand = Get-ChildItem $vcpkgLib -Filter "z*.lib" | Where-Object { $_.Name -notlike "*d.lib" } | Select-Object -First 1
+            $zCand = Get-ChildItem $vcpkgLib -Filter "*z*.lib" | Where-Object { $_.Name -notlike "*d.lib" } | Select-Object -First 1
             if (-not $zCand) { throw "No zlib import lib found in $vcpkgLib" }
             Write-Host "Aliasing $($zCand.Name) -> zlib.lib"
             Copy-Item $zCand.FullName (Join-Path $vcpkgLib "zlib.lib")
