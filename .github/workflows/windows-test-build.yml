@@ -50,12 +50,60 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Failed to generate libhamlib-4.lib" }
           Pop-Location
 
-      - name: Install vcpkg dependencies (pthreads, zlib, openssl)
+      - name: Install vcpkg dependencies and detect OpenSSL
+        id: deps
         shell: pwsh
         run: |
           $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT "vcpkg.exe"
-          & $vcpkg install pthreads:x64-windows zlib:x64-windows openssl:x64-windows
+          $vcpkgInst = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows"
+
+          $pkgs = @("pthreads:x64-windows", "zlib:x64-windows")
+          $osslInc = ""
+          $osslLib = ""
+          $osslBin = ""
+          foreach ($cand in @(
+            @{ inc = "C:\Program Files\OpenSSL\include"; lib = "C:\Program Files\OpenSSL\lib\VC\x64\MD"; bin = "C:\Program Files\OpenSSL\bin" },
+            @{ inc = "C:\Program Files\OpenSSL\include"; lib = "C:\Program Files\OpenSSL\lib"; bin = "C:\Program Files\OpenSSL\bin" },
+            @{ inc = "C:\Program Files\OpenSSL-Win64\include"; lib = "C:\Program Files\OpenSSL-Win64\lib\VC\x64\MD"; bin = "C:\Program Files\OpenSSL-Win64\bin" },
+            @{ inc = "C:\Program Files\OpenSSL-Win64\include"; lib = "C:\Program Files\OpenSSL-Win64\lib"; bin = "C:\Program Files\OpenSSL-Win64\bin" }
+          )) {
+            if ((Test-Path (Join-Path $cand.inc "openssl\rand.h")) -and (Test-Path (Join-Path $cand.lib "libssl.lib")) -and (Test-Path (Join-Path $cand.lib "libcrypto.lib"))) {
+              $osslInc = $cand.inc
+              $osslLib = $cand.lib
+              $osslBin = $cand.bin
+              break
+            }
+          }
+          if (-not $osslLib) {
+            Write-Host "Preinstalled MSVC OpenSSL not found; installing via vcpkg..."
+            $pkgs += "openssl:x64-windows"
+          } else {
+            Write-Host "Using preinstalled OpenSSL from $osslLib"
+          }
+
+          & $vcpkg install @pkgs
           if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
+
+          if (-not $osslLib) {
+            $osslInc = Join-Path $vcpkgInst "include"
+            $osslLib = Join-Path $vcpkgInst "lib"
+            $osslBin = Join-Path $vcpkgInst "bin"
+          }
+
+          $vcpkgLib = Join-Path $vcpkgInst "lib"
+          Write-Host "Installed vcpkg libs:"
+          Get-ChildItem $vcpkgLib -Filter "*.lib" | Select-Object -ExpandProperty Name
+
+          if (-not (Test-Path (Join-Path $vcpkgLib "zlib.lib"))) {
+            $zCand = Get-ChildItem $vcpkgLib -Filter "z*.lib" | Where-Object { $_.Name -notlike "*d.lib" } | Select-Object -First 1
+            if (-not $zCand) { throw "No zlib import lib found in $vcpkgLib" }
+            Write-Host "Aliasing $($zCand.Name) -> zlib.lib"
+            Copy-Item $zCand.FullName (Join-Path $vcpkgLib "zlib.lib")
+          }
+
+          "ossl_inc=$osslInc" >> $env:GITHUB_OUTPUT
+          "ossl_lib=$osslLib" >> $env:GITHUB_OUTPUT
+          "ossl_bin=$osslBin" >> $env:GITHUB_OUTPUT
 
       - name: Build QtKeychain (Qt6)
         shell: pwsh
@@ -72,12 +120,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "qtkeychain build failed" }
           cmake --install C:\deps\qtkeychain-build
           if ($LASTEXITCODE -ne 0) { throw "qtkeychain install failed" }
-          Get-ChildItem -Recurse C:\deps\qtkeychain | Select-Object FullName
 
       - name: Build QLog Release
         shell: pwsh
         run: |
           $vcpkgInst = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows"
+          $vcpkgLib = Join-Path $vcpkgInst "lib"
+          $osslInc = "${{ steps.deps.outputs.ossl_inc }}"
+          $osslLib = "${{ steps.deps.outputs.ossl_lib }}"
+
+          foreach ($req in @(
+            "C:\deps\hamlib-w64-4.7.2\lib\msvc\libhamlib-4.lib",
+            "C:\deps\qtkeychain\lib\qt6keychain.lib",
+            (Join-Path $vcpkgLib "zlib.lib"),
+            (Join-Path $osslLib "libssl.lib"),
+            (Join-Path $osslLib "libcrypto.lib")
+          )) {
+            if (-not (Test-Path $req)) { throw "Missing required import library: $req" }
+          }
+
+          $env:LIB = "C:\deps\hamlib-w64-4.7.2\lib\msvc;C:\deps\qtkeychain\lib;$vcpkgLib;$osslLib;$env:LIB"
+
           New-Item -ItemType Directory -Force build\win | Out-Null
           Push-Location build\win
           & qmake ..\..\QLog.pro -spec win32-msvc `
@@ -91,11 +154,11 @@ jobs:
             "QTKEYCHAININCLUDEPATH=C:/deps/qtkeychain/include" `
             "QTKEYCHAINLIBPATH=C:/deps/qtkeychain/lib" `
             "PTHREADINCLUDEPATH=$($vcpkgInst -replace '\\','/')/include" `
-            "PTHREADLIBPATH=$($vcpkgInst -replace '\\','/')/lib" `
+            "PTHREADLIBPATH=$($vcpkgLib -replace '\\','/')" `
             "ZLIBINCLUDEPATH=$($vcpkgInst -replace '\\','/')/include" `
-            "ZLIBLIBPATH=$($vcpkgInst -replace '\\','/')/lib" `
-            "OPENSSLINCLUDEPATH=$($vcpkgInst -replace '\\','/')/include" `
-            "OPENSSLLIBPATH=$($vcpkgInst -replace '\\','/')/lib"
+            "ZLIBLIBPATH=$($vcpkgLib -replace '\\','/')" `
+            "OPENSSLINCLUDEPATH=$($osslInc -replace '\\','/')" `
+            "OPENSSLLIBPATH=$($osslLib -replace '\\','/')"
           if ($LASTEXITCODE -ne 0) { throw "qmake failed" }
           & jom -f Makefile.Release
           if ($LASTEXITCODE -ne 0) { throw "jom build failed" }
@@ -111,11 +174,16 @@ jobs:
           New-Item -ItemType Directory -Force $dest | Out-Null
 
           $vcpkgBin = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows\bin"
+          $osslBin = "${{ steps.deps.outputs.ossl_bin }}"
           Copy-Item "build\win\release\qlog.exe" $dest
           Copy-Item "C:\deps\hamlib-w64-4.7.2\bin\*.dll" $dest
           Copy-Item "C:\deps\hamlib-w64-4.7.2\bin\rigctld.exe" $dest
           Copy-Item "C:\deps\qtkeychain\bin\*.dll" $dest
           Copy-Item (Join-Path $vcpkgBin "*.dll") $dest
+          if (Test-Path $osslBin) {
+            Copy-Item (Join-Path $osslBin "libssl*.dll") $dest -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $osslBin "libcrypto*.dll") $dest -ErrorAction SilentlyContinue
+          }
 
           Push-Location $dest
           & windeployqt --release --compiler-runtime --skip-plugin-types qmltooling,position,qml,qsqlpsql,qsqlodbc,qsqlmimer "qlog.exe"
