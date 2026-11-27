@@ -188,10 +188,14 @@ jobs:
             Copy-Item (Join-Path $osslBin "libcrypto*.dll") $dest -ErrorAction SilentlyContinue
           }
 
+          Copy-Item "C:\deps\qtkeychain\bin\*.dll" (Join-Path $env:QT_ROOT_DIR "bin") -Force
           Push-Location $dest
-          & windeployqt --release --compiler-runtime --skip-plugin-types qmltooling,position,qml,qsqlpsql,qsqlodbc,qsqlmimer "qlog.exe"
+          & windeployqt --release --compiler-runtime --openssl-root "C:\deps\openssl" --skip-plugin-types qmltooling,position,qml,qsqlpsql,qsqlodbc,qsqlmimer "qlog.exe"
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
           Pop-Location
+          foreach ($req in @("qlog.exe", "qt6keychain.dll", "Qt6Core.dll", "Qt6WebEngineCore.dll", "libhamlib-4.dll")) {
+            if (-not (Test-Path (Join-Path $dest $req))) { throw "Package is missing $req" }
+          }
 
           $readme = @(
             "QLog 0.54.2 currentcontact test build ($short)"
